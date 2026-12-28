@@ -1,141 +1,107 @@
-# ACE-Step 1.5 — Latent-Init Reference Audio with Duration Control (ComfyUI)
+# ACE-Step 1.5 — Latent-Init Reference Audio (ComfyUI) v2.6.1
 
-A ComfyUI workflow for [ACE-Step 1.5](https://github.com/ace-step/ACE-Step) that generates a new song **starting from a reference track's audio latent** instead of from pure noise. The result keeps the reference's vocal timbre and instrumentation far more strongly than the standard "reference audio" conditioning does, while lyrics and tags still come from an LLM (Ollama) or from your own text.
+A ComfyUI workflow that makes music with ACE-Step 1.5 (four sampler "slots": Turbo, SFT/Turbo-Shift1, Turbo XL, SFT XL)
+and uses a **reference song** to steer the voice and, optionally, some of the music. Ollama can write the tags,
+lyrics and song title, or you can type your own.
 
-This build also adds **duration control**: output length follows a "Length in seconds" value instead of being locked to the length of the reference file.
+It is built on the Civitai workflow *"ACE Step 1.5 XL Turbo and SFT – TEXT to AUDIO model with Ollama"*
+(model 2375403). The reference-audio parts were developed and tested on one machine
+(Windows, AMD Radeon RX 9070 XT 16 GB, ComfyUI 0.49.0, PyTorch 2.9.1 + ROCm 7.2.1). Other setups are untested.
 
-**Workflow file:** `Manny_ACE_DURATION_CONTROL.json`
-
----
-
-## How it works
-
-### Standard approach (what this replaces)
-
-```
-random noise  ──►  sampler  ◄── reference audio (soft conditioning)
-```
-
-The model starts from noise and is only *nudged* toward the reference. Timbre carries over weakly.
-
-### Latent-Init ("hard" conditioning)
-
-```
-reference audio ─► VAEEncodeAudio ─► latent ─► sampler (denoise < 1.0) ─► VAEDecodeAudioTiled
-```
-
-The reference is encoded into the same latent space the sampler works in, and the sampler starts from that latent. `denoise` sets how much of the reference survives:
-
-| denoise | Effect |
-|---|---|
-| low (~0.3–0.5) | Stays very close to the reference (closer to a remix/cover) |
-| mid (~0.5–0.7) | Reference timbre and feel remain; the model has room to rewrite structure |
-| 1.0 | Reference latent is effectively ignored (same as starting from noise) |
-
-### Duration control
-
-`VAEEncodeAudio` encodes whatever audio it receives, so the latent length equals the file length. To decouple them:
-
-```
-LoadAudio ─► AudioConcat (A + A, loop once) ─► TrimAudioDuration ─► VAEEncodeAudio ─► samplers
-                                                      ▲
-                                  "Length in seconds" (same value that feeds
-                                  TextEncodeAceStepAudio1.5 → duration)
-```
-
-- The reference is looped once so the requested length can exceed the file length.
-- `TrimAudioDuration` cuts it to the requested length.
-- The text encoder's `duration` and the latent length now come from the **same** value, so they always agree.
-
-**Limit:** maximum output length is **2× the reference file**. Beyond that, chain another `AudioConcat`. Past the original file length, the loop point is a hard splice; the sampler usually smooths it, but you may hear it.
+**v2.6 and v2.6.1 contain no new generation logic compared to v2.5.2.** It adds notes inside the workflow, this README,
+and fixes one bug (see "The 190 bug" below).
 
 ---
 
-## Workflow layout
+## Files
 
-- **4 sampler slots**, each packaged as a subgraph (KSampler + `VAEDecodeAudioTiled`):
-  1. Turbo
-  2. SFT (or Turbo Shift1)
-  3. Turbo XL
-  4. SFT XL
-- **Reference Audio → Latent-Init group:** `LoadAudio` → `AudioConcat` → `TrimAudioDuration` → `VAEEncodeAudio` → `latent_image` on all four samplers.
-- **Turbo XL** additionally uses `ACEStep15XLReferenceAudio` for its positive conditioning.
-- **Ollama section:** generates tags, lyrics and a song title from a prompt via a local Ollama server.
-- **Outputs:** `SaveAudioMP3`, `SaveAudioWithTags`, `PreviewAudio`, plus optional lyrics/data `.txt` export.
-- **Unused nodes:** `EmptyAceStep1.5LatentAudio` (old noise-start latent) and `AudioSeparateVocals` are left in the graph but not connected to any output. Unconnected nodes are not executed.
+| File | Required? | What it is |
+|---|---|---|
+| `ACE-Step 1.5 — Latent-Init Reference Audio (ComfyUI) v2.6.1.json` | yes | the workflow |
+| `comfyui_latent_arranger_v2.py` | yes | Latent Arranger v2 (node 730) |
+| `comfyui_vae_loader_cpu.py` | yes | Load VAE (CPU) and VAE Encode Audio (checked). It also contains an older Latent Arranger that this workflow does not use |
+| `comfyui_ace_hint_strength.py` | yes | Reference Content Strength dial (4 nodes). **Updated in v2.6**: replace your old copy |
+| `comfyui_ace_bincount_guard.py` | optional | retries the "bincount" crash once and turns async weight offload off (see Known issues) |
 
----
+Put the `.py` files in `ComfyUI/custom_nodes/` and restart ComfyUI. Node packs needed: rgthree-comfy, ComfyUI-Easy-Use,
+comfyui-ollama, ComfyUI-DynPromptSimplified, comfyui-audio-expo (Save Audio with Tags).
 
-## Requirements
+## Quick start
 
-**ComfyUI:** a recent version with ACE-Step 1.5 support and the built-in audio nodes (`TrimAudioDuration`, `AudioConcat`, `VAEEncodeAudio`).
+1. Load a reference song in **Load Audio** (Reference Audio group).
+2. Set **Duration in Seconds**. The reference is looped once and trimmed to this length, so the maximum is 2× the file length.
+3. Use the **Ollama ON/OFF** toggle. With Ollama off, type your tags and lyrics into the "Own" boxes.
+   Song titles still come from Ollama.
+4. Enable the slots you want and queue. Keep seeds fixed and change one setting at a time when comparing.
 
-**Custom node packs** (install via ComfyUI-Manager):
+## How the reference is used
 
-| Pack | Used for |
-|---|---|
-| [comfyui-ollama](https://github.com/stavsap/comfyui-ollama) | Tag / lyric / title generation |
-| [rgthree-comfy](https://github.com/rgthree/rgthree-comfy) | Power Puter, Any Switch, Power Lora Loader, bypassers |
-| [ComfyUI-Easy-Use](https://github.com/yolain/ComfyUI-Easy-Use) | `showAnything`, `saveText`, cache/GPU cleanup |
-| comfyui-audio-expo | `SaveAudioWithTags` |
+The reference audio is used twice:
 
-`ACEStep15XLReferenceAudio` and `AudioSeparateVocals` carry no pack metadata in the file. If ComfyUI reports them missing, use **Manager → Install Missing Custom Nodes**.
+1. **Starting latent.** The trimmed full mix is encoded (node 399, CPU) and goes through **Latent Arranger v2** (node 730), which mixes it with
+   noise matched to its statistics. `reference_strength` 1.0 = unchanged, 0.0 = pure noise. Lower values give more original music;
+   raise the samplers' denoise as you lower it.
+2. **Voice.** The same trimmed audio is encoded (node 728, CPU) and attached to the conditioning by ComfyUI's own
+   `ReferenceTimbreAudio` node (729; 731 for the SFT XL negative prompt).
 
-**Models** (place in the usual ComfyUI folders; the filenames below are what the workflow currently selects, so change them in the loader nodes to match yours):
+**An important limit (from reading ComfyUI's ACE-Step code):** with a timbre reference attached, the model also receives the reference's
+melody, words and arrangement at every denoising step, not only its voice. ComfyUI offers no way to keep one and drop the other.
+That is why results can sound like a cover of the reference, and why raising denoise high enough to lose that also loses the voice
+(in tests the voice drifted at denoise 0.85 and above). The Content Strength dial below is an attempt to loosen this trade-off.
 
-- VAE: `ace_1.5_vae.safetensors`
-- Text encoders (DualCLIPLoader): `qwen_0.6b_ace15.safetensors`, `qwen_4b_ace15.safetensors`
-- Diffusion models, one per slot (Turbo, Turbo Shift1, XL Turbo merge, XL base/turbo merge). Use whichever ACE-Step 1.5 checkpoints you have; you do not need all four.
+## What changed compared with the older builds
 
-**Ollama:** a running server (default `http://127.0.0.1:11434`) with the model named in the connectivity node pulled. Not needed if you supply tags and lyrics manually.
+| Version | Change | Why |
+|---|---|---|
+| v2.0 (original) | Latent-init with duration control, checked/CPU encode, core `ReferenceTimbreAudio` | baseline |
+| v2.3 | Timbre encoder now reads the **trimmed** reference (node 728 ← 710) | the untrimmed file was padded with silence when shorter than the song, so the voice drifted partway through |
+| v2.3 | SFT XL **negative prompt** passes through `ReferenceTimbreAudio` (node 731) | without it, positive and negative differed in their reference context and CFG 7.3 amplified the difference into static noise |
+| v2.3 | Node 176 (song-title prompt) takes lyrics from the Any Switch (136) | with Ollama off it received an empty lyrics input and crashed |
+| v2.5 | Reference Content Strength master + 4 dials | try to fade the reference's content while keeping the voice |
+| v2.5.2 | Slot 2: CFG 1.01, ModelSamplingAuraFlow bypassed. Slot 4: CFG 8.9, AuraFlow bypassed | clearer pronunciation (the author's own tests) |
+| v2.6 | Notes rewritten/added, README, master strength fixed to 1.0, dial node clamps and reports its real input | documentation and one bug fix |
+| v2.6.1 | Unused vocal-separation (702) and timbre-adapter (727) nodes removed; notes and README updated | fewer dependencies, no missing-node warning |
 
----
+### The 190 bug (v2.5 and v2.5.2)
 
-## Usage
+The master strength float was copied from the duration node and carried its saved value, **190**. Values above 1 count as "off", so in v2.5 and
+v2.5.2 **the dials were almost certainly never active**: every console log from those versions said "strength 1.0 = unchanged". If you believed you were testing the dial in those
+versions, you were not. v2.6 ships the master at **1.0 (off)**, which matches how those versions were really running. The updated node now prints the actual input value and a warning
+if it is outside 0–1.
 
-1. Load `Manny_ACE_DURATION_CONTROL.json` in ComfyUI.
-2. In **Load Reference Audio**, select your reference track (WAV or MP3).
-3. Set the **Length in seconds** value (node "Duration in Seconds"). This drives both the text encoder and the latent length.
-4. Provide tags/lyrics (via Ollama or manually).
-5. Pick which sampler slot(s) to run (use the group bypassers) and set `denoise` per sampler.
-6. Queue the prompt.
+## Settings that worked in testing
 
-### Tuning notes
+These come from the author's own listening notes, not from a controlled study.
 
-These come from the author's testing, not a guarantee. Results depend heavily on the track.
+- **Turbo slot, more original music with the voice kept** (2026-12-23): `reference_strength` 0.35, denoise 0.65, CFG 3.0, timbre reference on.
+- **Slot 2** (the model file is *Turbo_Shift1*, a distilled variant, not a real SFT): CFG **1.01**, ModelSamplingAuraFlow bypassed.
+  CFG 3 with shift 3 gave garbled, distorted audio. Sounds jazzier than the other slots.
+- **Slot 4** (SFT XL, base/turbo merge): euler / normal / 46 steps, CFG **8.9**, AuraFlow bypassed, APG 1.05 / 1.3 / 0.0.
+  If words are unclear, raise `norm_threshold` in steps (1.6, 2.0).
+- The file ships with `reference_strength` 0.50 and denoise 0.55 on all four samplers. `amount` 1.0 and `block_seconds` 8 on node 730 are the author's
+  defaults; `block_seconds` has no effect at `amount` 1.0.
+- Do not describe a different voice in the caption than the reference has (for example "soprano" with a deep reference). Prompt weighting such as
+  `(word:1.4)` is switched off in ACE-Step's text encoder.
 
-- **Denoise is per sampler.** Turbo samplers run few steps, so a given denoise leaves very few effective steps; they behave differently from SFT. Tune each branch separately and change one setting at a time.
-- **Too close to the reference?** Raise `denoise`.
-- **Losing the voice / gibberish vocals?** Lower `denoise`.
-- **Turbo / distilled models and CFG:** very high CFG (e.g. 10) tends to degrade coherence on Turbo. Keep Turbo CFG modest and use higher CFG on SFT.
-- **Genre not following the prompt:** raise CFG on the SFT branches.
+## Reference Content Strength dial (experimental, untested)
 
----
+Master value 1.0 = off. Lower (0.7, then 0.4) fades the reference's melody/words/arrangement toward the model's "silence" latent, giving the text prompt more
+influence while leaving the voice embedding alone. Check the console for `patched a model clone, strength 0.70`. If it says OFF or WARNING it is not active.
+I could not test it on real audio, so expect that it may need adjusting or may add artifacts in the middle of its range.
 
 ## Known issues
 
-- **Lyric adherence.** With latent-init plus `ACEStep15XLReferenceAudio`, lyrics can be skipped or sung out of order, sometimes worse than standard ACE-Step. The reference latent carries its own timing, which competes with the new lyrics. Things to try, one at a time:
-  - Make sure "Length in seconds" matches the length actually being generated (this build does this by design).
-  - Lower Turbo CFG.
-  - Lower `reference_strength` on `ACEStep15XLReferenceAudio`.
-  - Point a sampler's positive input back at the plain `TextEncodeAceStepAudio1.5` output to see whether the reference conditioning is the cause.
-- **Silent output for some files.** Some WAV/MP3 files load as silence. Re-encode first: `ffmpeg -i input.mp3 -ar 44100 -ac 2 -c:a pcm_s16le output.wav`.
-- **Output ≤ 2× reference length** (see above).
-- **Voice cloning is not guaranteed.** This is style/timbre transfer through a diffusion model, not a dedicated voice-conversion system.
+- **`bincount only supports 1-d non-negative integral inputs`** (SFT XL, at step 0, usually on the 2nd or 3rd run of a session).
+  A debug line showed the model's order mask holding the value −4745668104152580096 right after being created as zeros, which points to GPU memory /
+  async weight offloading on AMD and not to this workflow. Try, in order: `comfyui_ace_bincount_guard.py`; launching with `--disable-async-offload`
+  (then `--disable-pinned-memory`); restarting ComfyUI between long sessions. Whether the guard fully fixes it is not confirmed.
+- **Memory on 16 GB cards:** the XL model (~9.5 GB) and text encoder (~9.1 GB) swap on every run. A `loaded partially` line before a slow run means VRAM is short.
+- **Length:** maximum duration is 2× the reference file; XL models were reported to produce blank output above about 190–200 s (unconfirmed).
+- **`generate_audio_codes`:** ComfyUI ignores the LM codes when a timbre reference is attached, yet crashes seemed to change with this toggle. Unexplained; try the other setting if a slot crashes.
+- **Ollama OFF:** tags and lyrics come from the "Own" boxes. Song titles still use Ollama.
+- If a ComfyUI, driver or custom-node update breaks the workflow, go back to the previous build. Keep a working portable copy.
 
----
+## Tried and dropped
 
-## Credits
-
-- [ACE-Step](https://github.com/ace-step/ACE-Step) for the base model.
-- ComfyUI, rgthree, ComfyUI-Easy-Use and comfyui-ollama authors for the node packs used here.
-- Workflow author: Emmanuel Worrell
-- Original Workflow author: Tremolo
-
-## License
-
-_Add a license for the workflow file (e.g. MIT). Model weights and custom node packs have their own licenses; check them before commercial use._
-
-## Disclaimer
-
-Only use reference audio you have the right to use. Generated output that imitates a real artist's voice may raise legal and ethical issues depending on where and how it is used.
+A vocal-only reference chain (v2.4: separate the vocals, loop a 30-second excerpt, feed it to the timbre encoder) was tried and abandoned: it produced a clean copy
+of the reference's vocals and lyrics, because the reference's content reaches the model as well as its voice. Those leftover nodes (702 and 727) were removed in v2.6.1.
